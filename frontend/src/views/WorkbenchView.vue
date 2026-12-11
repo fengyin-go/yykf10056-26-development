@@ -129,12 +129,13 @@ const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
 const creating = ref(false)
 const createValues = ref<Record<string, string>>({})
+const doneStatus = meta.key === 'harvest' ? '已开镰' : '已确认'
 const stats = computed(() => [
   { label: meta.metrics[0], value: total.value },
-  { label: meta.metrics[1], value: rows.value.filter((row) => row.status === meta.statuses[1]).length },
+  { label: meta.metrics[1], value: rows.value.filter((row) => row.pending).length },
   {
     label: meta.metrics[2],
-    value: rows.value.filter((row) => row.status === (meta.statuses.includes('已确认') ? '已确认' : meta.statuses[meta.statuses.length - 1])).length,
+    value: rows.value.filter((row) => String(row.status) === doneStatus).length,
   },
 ])
 const statusSummary = computed(() =>
@@ -179,10 +180,40 @@ async function submitCreate() {
   }
 }
 
+const ACTION_VALUE_FIELDS: Record<string, Array<{ field: string; label: string; required: boolean }>> = {
+  实际开镰: [
+    { field: '开镰放行凭据', label: '开镰放行凭据号', required: true },
+    { field: '实际开镰时间', label: '实际开镰时间（如 2026-12-10 08:00）', required: true },
+    { field: '实收产量', label: '实收产量（斤）', required: false },
+  ],
+  改期处理: [
+    { field: '改期方式', label: '改期方式（等待新安排/重新排队）', required: true },
+    { field: '新收获日期', label: '新收获日期（可留空）', required: false },
+  ],
+}
+
 async function runAction(action: string, row: EntryRow) {
   errorMessage.value = ''
   try {
-    const result = await applyAction(meta.key, Number(row.id), action)
+    let values: Record<string, string> = {}
+    const prompts = ACTION_VALUE_FIELDS[action]
+    if (prompts) {
+      for (const item of prompts) {
+        const fallback = String(row[item.field] ?? '')
+        const answer = window.prompt(
+          `${item.label}${item.required ? '（必填）' : '（可留空）'}`,
+          fallback,
+        )
+        if (answer === null) return
+        const trimmed = answer.trim()
+        if (item.required && !trimmed) {
+          errorMessage.value = `${item.label}为必填项，动作未提交`
+          return
+        }
+        if (trimmed) values[item.field] = trimmed
+      }
+    }
+    const result = await applyAction(meta.key, Number(row.id), action, values)
     if (!result.ok) throw new Error(result.message)
     await reload()
   } catch (error) {
@@ -217,12 +248,51 @@ const formattedResult = computed(() => {
   return JSON.stringify(crossResult.value, null, 2)
 })
 
+const QUERY_ENDPOINTS: Record<string, Array<{ name: string; label: string }>> = {
+  'reentry-check': [
+    { name: 'field_code', label: '田块编号' },
+    { name: 'limit_hours', label: '本轮限制小时（可留空）' },
+  ],
+  'harvest-slot': [
+    { name: 'crew', label: '作业班组' },
+    { name: 'day', label: '收获日期' },
+  ],
+}
+
+// 路径参数型跨模块接口：弹窗采集后拼到 URL 路径上。
+const PATH_ENDPOINTS: Record<string, { label: string }> = {
+  'harvest-schedule': { label: '田块编号' },
+}
+
 async function fetchCrossData(endpoint: string) {
   errorMessage.value = ''
   try {
-    const id = rows.value.length > 0 ? String(rows.value[0].id) : '1'
     let url = `/api/business/${endpoint}`
-    if (!endpoint.includes('dashboard') && !endpoint.includes('freeze') && !endpoint.includes('hold-plan')) {
+    const pathSpec = PATH_ENDPOINTS[endpoint]
+    if (pathSpec) {
+      const answer = window.prompt(`${pathSpec.label}：`, '')
+      if (answer === null) return
+      const trimmed = answer.trim()
+      if (!trimmed) {
+        errorMessage.value = `${pathSpec.label}为必填项`
+        return
+      }
+      url = `${url}/${encodeURIComponent(trimmed)}`
+    } else if (QUERY_ENDPOINTS[endpoint]) {
+      const params = new URLSearchParams()
+      for (const spec of QUERY_ENDPOINTS[endpoint]) {
+        const answer = window.prompt(`${spec.label}：`, '')
+        if (answer === null) return
+        const trimmed = answer.trim()
+        if (!trimmed && spec.name !== 'limit_hours') {
+          errorMessage.value = `${spec.label}为必填项`
+          return
+        }
+        if (trimmed) params.set(spec.name, trimmed)
+      }
+      url = `${url}?${params.toString()}`
+    } else if (!endpoint.includes('dashboard') && !endpoint.includes('freeze') && !endpoint.includes('hold-plan')) {
+      const id = rows.value.length > 0 ? String(rows.value[0].id) : '1'
       url = `${url}/${id}`
     }
     const response = await request(url)

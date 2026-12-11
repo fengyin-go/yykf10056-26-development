@@ -129,3 +129,73 @@ def handover_freeze():
     if not svc:
         raise HTTPException(500, "handover 服务未就绪")
     return svc.freeze_incomplete()
+
+
+@router.get("/reentry-check")
+def reentry_check(field_code: str = Query(..., description="田块编号"),
+                  limit_hours: int | None = Query(default=None, description="本轮限制小时")):
+    """安全间隔判定：按同田块真实施药计算最早可开镰时点，供现场核对实际安排。"""
+    svc = SERVICES.get("reentry")
+    if not svc:
+        raise HTTPException(500, "reentry 服务未就绪")
+    verdict = svc.evaluate(field_code, limit_hours)
+    verdict["ok"] = True
+    return verdict
+
+
+@router.get("/harvest-schedule/{field_code}")
+def harvest_schedule(field_code: str):
+    """收割申请去向：查田块接下来是等新安排还是重新排队，以及班组保留的受理资格。"""
+    svc = SERVICES.get("harvest")
+    if not svc:
+        raise HTTPException(500, "harvest 服务未就绪")
+    result = svc.field_schedule(field_code)
+    if not result["applications"]:
+        raise HTTPException(404, f"田块 {field_code} 暂无收割申请")
+    return result
+
+
+@router.get("/harvest-receipt/{receipt_no}")
+def harvest_receipt(receipt_no: str):
+    """按原回执找回实际开镰的实收量与原作业时点。"""
+    svc = SERVICES.get("harvest")
+    if not svc:
+        raise HTTPException(500, "harvest 服务未就绪")
+    row = svc.find_by_receipt(receipt_no)
+    if row is None:
+        raise HTTPException(404, f"回执 {receipt_no} 查无收获安排")
+    return {
+        "ok": True,
+        "receipt_no": receipt_no,
+        "harvest_id": row.get("id"),
+        "field_code": row.get("田块编号"),
+        "status": row.get("status"),
+        "actual_open_time": row.get("实际开镰时间"),
+        "actual_yield": row.get("实收产量"),
+        "permit_no": row.get("开镰放行凭据"),
+    }
+
+
+@router.get("/harvest-slot")
+def harvest_slot(crew: str = Query(..., description="作业班组"),
+                 day: str = Query(..., description="收获日期")):
+    """班组农时格占用查询：一格农时只应有一条可执行排期。"""
+    svc = SERVICES.get("harvest")
+    if not svc:
+        raise HTTPException(500, "harvest 服务未就绪")
+    claimants = svc.slot_claimants(crew, day)
+    return {
+        "ok": True,
+        "crew": crew,
+        "day": day,
+        "available": len(claimants) == 0,
+        "claimants": [
+            {
+                "harvest_id": row.get("id"),
+                "field_code": row.get("田块编号"),
+                "status": row.get("status"),
+                "receipt_no": row.get("登记编号"),
+            }
+            for row in claimants
+        ],
+    }

@@ -3,4 +3,5 @@ from __future__ import annotations
 
 from app.routers import business, resource
 
-ROUTERS = [resource, business]
+# 跨模块固定路径（/api/business/...）必须先注册，否则会被 /api/{module}/{entry_id} 抢占。
+ROUTERS = [business, resource]
